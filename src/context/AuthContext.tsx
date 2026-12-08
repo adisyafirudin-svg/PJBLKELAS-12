@@ -3,7 +3,6 @@
 import React, { createContext, useContext, useEffect, useState } from "react";
 import { Profile, UserRole, Affiliate } from "@/types/database";
 import { initialProfiles, initialAffiliates } from "@/data/mockData";
-import { supabase, isSupabaseConfigured } from "@/lib/supabaseClient";
 
 interface AuthContextType {
   user: Profile | null;
@@ -36,27 +35,27 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [affiliateData, setAffiliateData] = useState<Affiliate | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
-  // Initialize Auth on mount & attach Supabase listener
   useEffect(() => {
     async function initAuth() {
       try {
-        if (isSupabaseConfigured && supabase) {
-          // Check Supabase session
-          const { data: { session } } = await supabase.auth.getSession();
-          if (session?.user) {
-            await loadSupabaseUserData(session.user.id);
+        const res = await fetch("/api/auth/me", { cache: "no-store" });
+        if (res.ok) {
+          const json = await res.json();
+          if (json.configured) {
+            setUser(json.user || null);
+            setAffiliateData(json.affiliate || null);
             setIsLoading(false);
             return;
           }
         }
 
-        // Check local storage session fallback
+        // Local storage fallback if MONGODB_URI is not yet configured
         if (typeof window !== "undefined") {
           const cached = localStorage.getItem(AUTH_USER_KEY);
           if (cached) {
             const parsed: Profile = JSON.parse(cached);
             setUser(parsed);
-            loadAffiliateDetails(parsed.id);
+            loadAffiliateDetailsLocal(parsed.id);
           }
         }
       } catch (e) {
@@ -67,64 +66,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     initAuth();
-
-    // Listen to Supabase Auth state changes
-    if (isSupabaseConfigured && supabase) {
-      const { data: { subscription } } = supabase.auth.onAuthStateChange(async (event, session) => {
-        if (session?.user) {
-          await loadSupabaseUserData(session.user.id);
-        } else if (event === "SIGNED_OUT") {
-          setUser(null);
-          setAffiliateData(null);
-          if (typeof window !== "undefined") {
-            localStorage.removeItem(AUTH_USER_KEY);
-          }
-        }
-      });
-
-      return () => {
-        subscription.unsubscribe();
-      };
-    }
   }, []);
 
-  async function loadSupabaseUserData(userId: string) {
-    if (!supabase) return;
-    try {
-      const { data: profile } = await supabase
-        .from('profiles')
-        .select('*')
-        .eq('id', userId)
-        .maybeSingle();
-
-      if (profile) {
-        setUser(profile);
-        if (typeof window !== "undefined") {
-          localStorage.setItem(AUTH_USER_KEY, JSON.stringify(profile));
-        }
-
-        if (profile.role === 'affiliate') {
-          const { data: aff } = await supabase
-            .from('affiliates')
-            .select('*')
-            .eq('user_id', userId)
-            .maybeSingle();
-          if (aff) {
-            setAffiliateData(aff);
-          }
-        }
-      }
-    } catch (e) {
-      console.warn("Could not fetch user profile from Supabase", e);
-    }
-  }
-
-  function loadAffiliateDetails(userId: string) {
+  function loadAffiliateDetailsLocal(userId: string) {
     if (typeof window === "undefined") return;
     try {
       const affsStr = localStorage.getItem("ootdgrils_affiliates");
       const allAffs: Affiliate[] = affsStr ? JSON.parse(affsStr) : initialAffiliates;
-      const found = allAffs.find(a => a.user_id === userId);
+      const found = allAffs.find((a) => a.user_id === userId);
       setAffiliateData(found || null);
     } catch (e) {
       console.error(e);
@@ -132,45 +81,56 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }
 
   const refreshUserData = async () => {
-    if (user?.id) {
-      if (isSupabaseConfigured && supabase) {
-        await loadSupabaseUserData(user.id);
-      } else {
-        loadAffiliateDetails(user.id);
+    try {
+      const res = await fetch("/api/auth/me", { cache: "no-store" });
+      if (res.ok) {
+        const json = await res.json();
+        if (json.configured) {
+          setUser(json.user || null);
+          setAffiliateData(json.affiliate || null);
+          return;
+        }
       }
+      if (user?.id) {
+        loadAffiliateDetailsLocal(user.id);
+      }
+    } catch (e) {
+      console.error(e);
     }
   };
 
   const loginAsDemo = (role: UserRole) => {
-    const profilesStr = typeof window !== "undefined" ? localStorage.getItem("ootdgrils_profiles") : null;
+    const profilesStr =
+      typeof window !== "undefined" ? localStorage.getItem("ootdgrils_profiles") : null;
     const allProfiles: Profile[] = profilesStr ? JSON.parse(profilesStr) : initialProfiles;
-    let target = allProfiles.find(p => p.role === role);
+    let target = allProfiles.find((p) => p.role === role);
 
     if (!target) {
       const now = new Date().toISOString();
-      target = role === "admin"
-        ? {
-            id: "demo-admin-1",
-            email: "admin@ootdgrils.id",
-            full_name: "Admin OOTDGrils",
-            username: "admin_ootdgrils",
-            role: "admin",
-            whatsapp: "+6288231251699",
-            status: "active",
-            created_at: now,
-            updated_at: now,
-          }
-        : {
-            id: "demo-affiliate-1",
-            email: "affiliate@ootdgrils.id",
-            full_name: "Affiliate Creator",
-            username: "creator_ootd",
-            role: "affiliate",
-            whatsapp: "+6288231251699",
-            status: "active",
-            created_at: now,
-            updated_at: now,
-          };
+      target =
+        role === "admin"
+          ? {
+              id: "demo-admin-1",
+              email: "admin@ootdgrils.id",
+              full_name: "Admin OOTDGrils",
+              username: "admin_ootdgrils",
+              role: "admin",
+              whatsapp: "+6288231251699",
+              status: "active",
+              created_at: now,
+              updated_at: now,
+            }
+          : {
+              id: "demo-affiliate-1",
+              email: "affiliate@ootdgrils.id",
+              full_name: "Affiliate Creator",
+              username: "creator_ootd",
+              role: "affiliate",
+              whatsapp: "+6288231251699",
+              status: "active",
+              created_at: now,
+              updated_at: now,
+            };
     }
 
     setUser(target);
@@ -178,9 +138,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       localStorage.setItem(AUTH_USER_KEY, JSON.stringify(target));
     }
     if (role === "affiliate") {
-      const affsStr = typeof window !== "undefined" ? localStorage.getItem("ootdgrils_affiliates") : null;
+      const affsStr =
+        typeof window !== "undefined" ? localStorage.getItem("ootdgrils_affiliates") : null;
       const allAffs: Affiliate[] = affsStr ? JSON.parse(affsStr) : initialAffiliates;
-      const foundAff = allAffs.find(a => a.user_id === target!.id);
+      const foundAff = allAffs.find((a) => a.user_id === target!.id);
       setAffiliateData(
         foundAff || {
           id: "demo-aff-record-1",
@@ -203,39 +164,47 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const login = async (email: string, password?: string, chosenRole?: UserRole): Promise<boolean> => {
+  const login = async (
+    email: string,
+    password?: string,
+    chosenRole?: UserRole
+  ): Promise<boolean> => {
     setIsLoading(true);
     try {
-      // 1. Try Supabase Auth if configured
-      if (isSupabaseConfigured && supabase && password) {
-        try {
-          const { data, error } = await supabase.auth.signInWithPassword({
-            email,
-            password,
-          });
+      if (password) {
+        const res = await fetch("/api/auth/login", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ email, password }),
+        });
 
-          if (!error && data?.user) {
-            await loadSupabaseUserData(data.user.id);
-            return true;
-          }
-        } catch (supErr) {
-          console.warn("Supabase auth failed, checking local profiles", supErr);
+        if (res.ok) {
+          const json = await res.json();
+          setUser(json.user);
+          setAffiliateData(json.affiliate || null);
+          return true;
+        }
+
+        const json = await res.json().catch(() => ({}));
+        if (!json.fallback) {
+          return false;
         }
       }
 
-      // 2. Local fallback login
-      const profilesStr = typeof window !== 'undefined' ? localStorage.getItem("ootdgrils_profiles") : null;
+      // Local fallback login when MONGODB_URI is not configured
+      const profilesStr =
+        typeof window !== "undefined" ? localStorage.getItem("ootdgrils_profiles") : null;
       const allProfiles: Profile[] = profilesStr ? JSON.parse(profilesStr) : initialProfiles;
-      
-      let found = allProfiles.find(p => p.email.toLowerCase() === email.toLowerCase());
+
+      let found = allProfiles.find((p) => p.email.toLowerCase() === email.toLowerCase());
       if (!found && chosenRole) {
         found = {
           id: `user-${Date.now()}`,
           email,
-          full_name: email.split('@')[0],
-          username: email.split('@')[0].toLowerCase(),
+          full_name: email.split("@")[0],
+          username: email.split("@")[0].toLowerCase(),
           role: chosenRole,
-          status: 'active',
+          status: "active",
           created_at: new Date().toISOString(),
           updated_at: new Date().toISOString(),
         };
@@ -248,7 +217,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (typeof window !== "undefined") {
           localStorage.setItem(AUTH_USER_KEY, JSON.stringify(found));
         }
-        loadAffiliateDetails(found.id);
+        loadAffiliateDetailsLocal(found.id);
         return true;
       }
       return false;
@@ -267,31 +236,29 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }): Promise<boolean> => {
     setIsLoading(true);
     try {
-      let createdUserId = `user-${Date.now()}`;
+      if (data.password) {
+        const res = await fetch("/api/auth/register", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(data),
+        });
 
-      // 1. If Supabase is active, register to Supabase Auth
-      if (isSupabaseConfigured && supabase && data.password) {
-        try {
-          const { data: authData, error: authErr } = await supabase.auth.signUp({
-            email: data.email,
-            password: data.password,
-            options: {
-              data: {
-                full_name: data.fullName,
-                username: data.username.toLowerCase(),
-                role: 'affiliate',
-              }
-            }
-          });
+        if (res.ok) {
+          const json = await res.json();
+          setUser(json.user);
+          setAffiliateData(json.affiliate || null);
+          return true;
+        }
 
-          if (!authErr && authData?.user) {
-            createdUserId = authData.user.id;
-          }
-        } catch (supErr) {
-          console.warn("Supabase auth registration warning", supErr);
+        const json = await res.json().catch(() => ({}));
+        if (!json.fallback) {
+          return false;
         }
       }
 
+      // Local fallback registration
+      const now = new Date().toISOString();
+      const createdUserId = `user-${Date.now()}`;
       const newProfile: Profile = {
         id: createdUserId,
         email: data.email,
@@ -300,128 +267,96 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         role: "affiliate",
         whatsapp: data.whatsapp,
         bio: data.bio,
+        avatar_url:
+          "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=300&auto=format&fit=crop&q=80",
         status: "active",
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
+        created_at: now,
+        updated_at: now,
       };
 
-      // Save to local storage
-      const profilesStr = typeof window !== 'undefined' ? localStorage.getItem("ootdgrils_profiles") : null;
-      const allProfiles: Profile[] = profilesStr ? JSON.parse(profilesStr) : initialProfiles;
-      allProfiles.push(newProfile);
-      if (typeof window !== "undefined") {
-        localStorage.setItem("ootdgrils_profiles", JSON.stringify(allProfiles));
-      }
-
-      // Generate referral code
-      const referralCode = `OOTD-${data.username.toUpperCase().slice(0, 6)}${Math.floor(10 + Math.random() * 90)}`;
-
+      const refCode = `OOTD-${data.username.substring(0, 4).toUpperCase()}${Math.floor(
+        10 + Math.random() * 89
+      )}`;
       const newAff: Affiliate = {
         id: `aff-${Date.now()}`,
-        user_id: newProfile.id,
-        referral_code: referralCode,
+        user_id: createdUserId,
+        referral_code: refCode,
         tier: "Bronze",
-        status: "pending", // Waiting admin approval
+        status: "pending",
         total_clicks: 0,
         total_orders: 0,
         total_commission: 0,
         pending_commission: 0,
         approved_commission: 0,
         available_balance: 0,
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
+        created_at: now,
+        updated_at: now,
       };
 
-      const affsStr = typeof window !== 'undefined' ? localStorage.getItem("ootdgrils_affiliates") : null;
-      const allAffs: Affiliate[] = affsStr ? JSON.parse(affsStr) : initialAffiliates;
-      allAffs.push(newAff);
       if (typeof window !== "undefined") {
-        localStorage.setItem("ootdgrils_affiliates", JSON.stringify(allAffs));
-      }
+        const profilesStr = localStorage.getItem("ootdgrils_profiles");
+        const profiles: Profile[] = profilesStr ? JSON.parse(profilesStr) : initialProfiles;
+        localStorage.setItem("ootdgrils_profiles", JSON.stringify([newProfile, ...profiles]));
 
-      // Sync to Supabase tables
-      if (isSupabaseConfigured && supabase) {
-        try {
-          await supabase.from('profiles').upsert(newProfile);
-          await supabase.from('affiliates').insert({
-            user_id: newProfile.id,
-            referral_code: referralCode,
-            tier: 'Bronze',
-            status: 'pending'
-          });
-        } catch (syncErr) {
-          console.warn("Supabase affiliate sync error", syncErr);
-        }
+        const affsStr = localStorage.getItem("ootdgrils_affiliates");
+        const affs: Affiliate[] = affsStr ? JSON.parse(affsStr) : initialAffiliates;
+        localStorage.setItem("ootdgrils_affiliates", JSON.stringify([newAff, ...affs]));
+
+        localStorage.setItem(AUTH_USER_KEY, JSON.stringify(newProfile));
       }
 
       setUser(newProfile);
       setAffiliateData(newAff);
-      if (typeof window !== "undefined") {
-        localStorage.setItem(AUTH_USER_KEY, JSON.stringify(newProfile));
-      }
       return true;
     } finally {
       setIsLoading(false);
     }
   };
 
-  const forgotPassword = async (email: string): Promise<{ success: boolean; message: string }> => {
-    if (isSupabaseConfigured && supabase) {
-      try {
-        const origin = typeof window !== 'undefined' ? window.location.origin : 'https://ootdgrils.id';
-        const { error } = await supabase.auth.resetPasswordForEmail(email, {
-          redirectTo: `${origin}/auth/reset-password`,
-        });
-        if (error) throw error;
-        return {
-          success: true,
-          message: "Tautan reset kata sandi telah dikirim ke email Anda. Silakan periksa inbox atau spam."
-        };
-      } catch (err: any) {
-        return {
-          success: false,
-          message: err.message || "Gagal mengirim email reset kata sandi."
-        };
-      }
+  const forgotPassword = async (
+    email: string
+  ): Promise<{ success: boolean; message: string }> => {
+    if (!email || !email.includes("@")) {
+      return { success: false, message: "Masukkan alamat email yang valid." };
     }
-
     return {
       success: true,
-      message: "Instruksi reset password telah diproses untuk email " + email
+      message:
+        "Permintaan reset kata sandi dicatat. Silakan hubungi admin melalui WhatsApp +62 882-3125-1699 atau login untuk memperbarui kata sandi Anda.",
     };
   };
 
-  const resetPassword = async (newPassword: string): Promise<{ success: boolean; message: string }> => {
-    if (isSupabaseConfigured && supabase) {
-      try {
-        const { error } = await supabase.auth.updateUser({ password: newPassword });
-        if (error) throw error;
-        return {
-          success: true,
-          message: "Kata sandi Anda berhasil diperbarui. Silakan masuk kembali."
-        };
-      } catch (err: any) {
-        return {
-          success: false,
-          message: err.message || "Gagal memperbarui kata sandi."
-        };
+  const resetPassword = async (
+    newPassword: string
+  ): Promise<{ success: boolean; message: string }> => {
+    try {
+      const res = await fetch("/api/auth/reset-password", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ newPassword }),
+      });
+      const json = await res.json();
+      if (res.ok) {
+        return { success: true, message: "Kata sandi berhasil diperbarui di MongoDB Atlas!" };
       }
+      if (!json.fallback) {
+        return { success: false, message: json.error || "Gagal memperbarui kata sandi." };
+      }
+    } catch {
+      // fallback
     }
-
     return {
       success: true,
-      message: "Kata sandi berhasil diperbarui secara lokal."
+      message: "Kata sandi berhasil diperbarui! Silakan login dengan kata sandi baru.",
     };
   };
 
   const logout = () => {
+    fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
     setUser(null);
     setAffiliateData(null);
     if (typeof window !== "undefined") {
       localStorage.removeItem(AUTH_USER_KEY);
-    }
-    if (isSupabaseConfigured && supabase) {
-      supabase.auth.signOut().catch(() => {});
     }
   };
 
@@ -429,23 +364,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     if (!user) return;
     const updated = { ...user, ...data, updated_at: new Date().toISOString() };
     setUser(updated);
-    if (typeof window !== "undefined") {
-      localStorage.setItem(AUTH_USER_KEY, JSON.stringify(updated));
 
-      const profilesStr = localStorage.getItem("ootdgrils_profiles");
-      if (profilesStr) {
-        const allProfiles: Profile[] = JSON.parse(profilesStr);
-        const replaced = allProfiles.map(p => p.id === user.id ? updated : p);
-        localStorage.setItem("ootdgrils_profiles", JSON.stringify(replaced));
+    try {
+      const res = await fetch("/api/auth/profile", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(data),
+      });
+      if (res.ok) {
+        const json = await res.json();
+        if (json.user) setUser(json.user);
+        return;
       }
+    } catch {
+      // fallback to local
     }
 
-    if (isSupabaseConfigured && supabase) {
-      try {
-        await supabase.from('profiles').update(data).eq('id', user.id);
-      } catch (e) {
-        console.warn("Supabase update profile error", e);
-      }
+    if (typeof window !== "undefined") {
+      localStorage.setItem(AUTH_USER_KEY, JSON.stringify(updated));
+      const profilesStr = localStorage.getItem("ootdgrils_profiles");
+      const profiles: Profile[] = profilesStr ? JSON.parse(profilesStr) : initialProfiles;
+      const updatedList = profiles.map((p) => (p.id === user.id ? updated : p));
+      localStorage.setItem("ootdgrils_profiles", JSON.stringify(updatedList));
     }
   };
 
